@@ -23,7 +23,7 @@ router = APIRouter(
 @router.get("/", response_model=ReservationList)
 async def list_reservations(
     page: int = Query(1, ge=1),
-    limit: int = Query(10, ge=1),
+   limit: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db)
 ):
     reservations = await service.get_reservations(
@@ -45,6 +45,7 @@ async def list_reservations(
     }
 
 
+
 @router.post(
     "/",
     response_model=ReservationResponse,
@@ -54,11 +55,25 @@ async def create_reservation(
     reservation_data: ReservationInput,
     db: AsyncSession = Depends(get_db)
 ):
-    return await service.create_reservation(
+    result = await service.create_reservation(
         db,
         reservation_data.bookId,
         reservation_data.memberId
     )
+
+    if isinstance(result, dict) and "error" in result:
+        error = result["error"]
+
+        if "doesn't exist" in error:
+            raise HTTPException(status_code=404, detail=error)
+
+        if error == "Member is inactive":
+            raise HTTPException(status_code=403, detail=error)
+
+        raise HTTPException(status_code=409, detail=error)
+
+    return result
+
 
 
 @router.get("/{reservationId}", response_model=ReservationResponse)

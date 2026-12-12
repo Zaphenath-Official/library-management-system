@@ -1,19 +1,20 @@
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from features.database.connection import get_db
+from features.database.models import Loan
 from .models import Fine, FineStatus
 from .schemas import (
     FineResponse,
     FineList,
     FinePaymentInput,
+    FineCalculationInput,
+    FineCalculationResponse,
     PageMeta
 )
 from . import service
-
-
 router = APIRouter(
     prefix="/fines",
     tags=["Fines"]
@@ -23,7 +24,7 @@ router = APIRouter(
 @router.get("/", response_model=FineList)
 async def list_fines(
     page: int = Query(1, ge=1),
-    limit: int = Query(10, ge=1),
+    limit: int = Query(20, ge=1, le=100),
     fine_status: FineStatus | None = Query(None, alias="status"),
     member_id: int | None = Query(None, alias="memberId"),
     db: AsyncSession = Depends(get_db)
@@ -69,13 +70,31 @@ async def get_fine(
     return fine
 
 
-@router.post("/calculate")
-async def calculate_fine():
-    raise HTTPException(
-        status_code=501,
-        detail="Fine calculation will be connected to the Loans module"
+@router.post(
+    "/calculate",
+    response_model=FineCalculationResponse
+)
+async def calculate_fine(
+    calculation_data: FineCalculationInput,
+    db: AsyncSession = Depends(get_db)
+):
+    loan = await db.get(Loan, calculation_data.loanId)
+
+    if loan is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Loan not found"
+        )
+
+    calculation = service.calculate_overdue_fine(
+        loan.due_date
     )
 
+    return {
+        "loanId": loan.id,
+        "daysOverdue": calculation["daysOverdue"],
+        "amount": calculation["amount"]
+    }
 
 @router.post("/{fineId}/pay", response_model=FineResponse)
 async def pay_fine(

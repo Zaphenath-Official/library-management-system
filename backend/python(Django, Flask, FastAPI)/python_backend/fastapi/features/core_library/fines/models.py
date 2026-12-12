@@ -1,12 +1,20 @@
 
 from enum import Enum
 from datetime import datetime
+from decimal import Decimal
 
-from sqlalchemy import Integer, Float, DateTime, String, Enum as SQLAlchemyEnum
+from sqlalchemy import (
+    Integer,
+    Numeric,
+    DateTime,
+    String,
+    ForeignKey,
+    Enum as SQLAlchemyEnum,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
-from features.database.connection import Base
+from features.database.models.base import Base
 
 
 class FineReason(str, Enum):
@@ -27,15 +35,15 @@ class Fine(Base):
     )
 
     loan_id: Mapped[int] = mapped_column(
-        Integer, nullable=False
+        ForeignKey("loans.id"), nullable=False
     )
 
     member_id: Mapped[int] = mapped_column(
-        Integer, nullable=False
+        ForeignKey("members.id"), nullable=False
     )
 
-    amount: Mapped[float] = mapped_column(
-        Float, nullable=False
+    amount: Mapped[Decimal] = mapped_column(
+        Numeric(10, 2), nullable=False
     )
 
     reason: Mapped[FineReason] = mapped_column(

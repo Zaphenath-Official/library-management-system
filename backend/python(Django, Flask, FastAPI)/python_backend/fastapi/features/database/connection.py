@@ -35,6 +35,9 @@ async def get_db():
 
 
 async def create_tables():
+    from features.core_library.fines.models import Fine
+    from features.core_library.reservations.models import Reservation
+
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
 
