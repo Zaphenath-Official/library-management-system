@@ -1,0 +1,98 @@
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select, func
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from features.database.connection import get_db
+from .models import Reservation
+from .schemas import (
+    ReservationInput,
+    ReservationResponse,
+    ReservationList,
+    PageMeta
+)
+from . import service
+
+
+router = APIRouter(
+    prefix="/reservations",
+    tags=["Reservations"]
+)
+
+
+@router.get("/", response_model=ReservationList)
+async def list_reservations(
+    page: int = Query(1, ge=1),
+    limit: int = Query(10, ge=1),
+    db: AsyncSession = Depends(get_db)
+):
+    reservations = await service.get_reservations(
+        db, page, limit
+    )
+
+    total_result = await db.execute(
+        select(func.count()).select_from(Reservation)
+    )
+    total = total_result.scalar_one()
+
+    return {
+        "data": reservations,
+        "meta": PageMeta(
+            page=page,
+            limit=limit,
+            total=total
+        )
+    }
+
+
+@router.post(
+    "/",
+    response_model=ReservationResponse,
+    status_code=status.HTTP_201_CREATED
+)
+async def create_reservation(
+    reservation_data: ReservationInput,
+    db: AsyncSession = Depends(get_db)
+):
+    return await service.create_reservation(
+        db,
+        reservation_data.bookId,
+        reservation_data.memberId
+    )
+
+
+@router.get("/{reservationId}", response_model=ReservationResponse)
+async def get_reservation(
+    reservationId: int,
+    db: AsyncSession = Depends(get_db)
+):
+    reservation = await service.get_reservation(
+        db, reservationId
+    )
+
+    if reservation is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Reservation not found"
+        )
+
+    return reservation
+
+
+@router.delete("/{reservationId}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_reservation(
+    reservationId: int,
+    db: AsyncSession = Depends(get_db)
+):
+    reservation = await service.cancel_reservation(
+        db, reservationId
+    )
+
+    if reservation is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Reservation not found"
+        )
+
+    return None
+
