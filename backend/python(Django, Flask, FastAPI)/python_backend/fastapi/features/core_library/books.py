@@ -1,7 +1,14 @@
-from sqlalchemy import select, func, or_
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..database.models import Book
+from features.mock_data.repository import books, loans, generate_id
+
+
+def _check_duplicate_isbn(isbn: str | None, exclude_id: int | None = None):
+    if isbn is None:
+        return
+
+    for book in books.values():
+        if book["isbn"] == isbn and book["id"] != exclude_id:
+            raise ValueError("ISBN already exists")
 
 
 async def get_books(
@@ -10,119 +17,116 @@ async def get_books(
     page: int,
     limit: int,
     sort: str,
-    db: AsyncSession
 ):
-    query = select(Book)
+    results = list(books.values())
 
     if q:
-        search = f"%{q}%"
-        query = query.where(
-            or_(
-                Book.title.ilike(search),
-                Book.isbn.ilike(search),
-                Book.description.ilike(search)
-            )
-        )
+        search = q.lower()
+        results = [
+            book for book in results
+            if search in (book["title"] or "").lower()
+            or search in (book["isbn"] or "").lower()
+            or search in (book["description"] or "").lower()
+        ]
 
     if category_id is not None:
-        query = query.where(Book.category_id == category_id)
-
-    total = await db.scalar(
-        select(func.count()).select_from(query.subquery())
-    )
+        results = [
+            book for book in results
+            if book["category_id"] == category_id
+        ]
 
     sort_fields = {
-        "title": Book.title,
-        "publishedYear": Book.published_year,
-        "published_year": Book.published_year
+        "title": "title",
+        "publishedYear": "published_year",
+        "published_year": "published_year",
     }
 
     descending = sort.startswith("-")
-    sort_column = sort_fields.get(sort.lstrip("-"), Book.title)
+    sort_field = sort_fields.get(sort.lstrip("-"), "title")
 
-    query = query.order_by(
-        sort_column.desc() if descending else sort_column.asc()
+    results.sort(
+        key=lambda book: (
+            book[sort_field] is None,
+            book[sort_field] or ""
+        ),
+        reverse=descending,
     )
 
-    query = query.offset((page - 1) * limit).limit(limit)
-
-    result = await db.execute(query)
+    total = len(results)
+    start = (page - 1) * limit
 
     return {
-        "data": result.scalars().all(),
+        "data": results[start:start + limit],
         "meta": {
             "page": page,
             "limit": limit,
-            "total": total or 0
-        }
+            "total": total,
+        },
     }
 
-async def create_book(book_data: dict, db: AsyncSession):
-    book_data = {
-        key: value
-        for key, value in book_data.items()
-        if key != "author_ids"
+
+async def create_book(book_data: dict):
+    _check_duplicate_isbn(book_data.get("isbn"))
+
+    total_copies = book_data.get("total_copies", 1)
+
+    book = {
+        "id": generate_id("book"),
+        "isbn": book_data.get("isbn"),
+        "title": book_data["title"],
+        "description": book_data.get("description"),
+        "publisher": book_data.get("publisher"),
+        "published_year": book_data.get("published_year"),
+        "category_id": book_data.get("category_id"),
+        "author_ids": book_data.get("author_ids", []),
+        "total_copies": total_copies,
+        "available_copies": total_copies,
     }
 
-    book = Book(
-        **book_data,
-        available_copies=book_data.get("total_copies", 1)
-    )
-
-    db.add(book)
-    await db.commit()
-    await db.refresh(book)
+    books[book["id"]] = book
     return book
 
 
-async def get_book(book_id: int, db: AsyncSession):
-    return await db.get(Book, book_id)
+async def get_book(book_id: int):
+    return books.get(book_id)
 
 
-async def get_book_by_id(book_id: int, db: AsyncSession):
-    return await db.get(Book, book_id)
+async def get_book_by_id(book_id: int):
+    return books.get(book_id)
 
 
-async def update_book(book_id: int, book_data: dict, db: AsyncSession):
-    book = await db.get(Book, book_id)
+async def update_book(book_id: int, book_data: dict):
+    book = books.get(book_id)
 
     if book is None:
         return None
 
-    async def create_book(book_data: dict, db: AsyncSession):
-        book_data = {
-            key: value
-            for key, value in book_data.items()
-            if key != "author_ids"
-        }
+    _check_duplicate_isbn(book_data.get("isbn"), exclude_id=book_id)
 
-        book = Book(
-            **book_data,
-            available_copies=book_data.get("total_copies", 1)
+    borrowed_copies = book["total_copies"] - book["available_copies"]
+    new_total = book_data["total_copies"]
+
+    if new_total < borrowed_copies:
+        raise ValueError(
+            "Total copies cannot be less than copies currently borrowed"
         )
 
-        db.add(book)
-        await db.commit()
-        await db.refresh(book)
-        return book
+    book.update({
+        "isbn": book_data.get("isbn"),
+        "title": book_data["title"],
+        "description": book_data.get("description"),
+        "publisher": book_data.get("publisher"),
+        "published_year": book_data.get("published_year"),
+        "category_id": book_data.get("category_id"),
+        "total_copies": new_total,
+        "available_copies": new_total - borrowed_copies,
+    })
 
-    borrowed_copies = book.total_copies - book.available_copies
-
-    if book_data["total_copies"] < borrowed_copies:
-        raise ValueError("Total copies cannot be less than copies currently borrowed")
-
-    for field, value in book_data.items():
-        setattr(book, field, value)
-
-    book.available_copies = book.total_copies - borrowed_copies
-
-    await db.commit()
-    await db.refresh(book)
     return book
 
 
-async def patch_book(book_id: int, book_data: dict, db: AsyncSession):
-    book = await db.get(Book, book_id)
+async def patch_book(book_id: int, book_data: dict):
+    book = books.get(book_id)
 
     if book is None:
         return None
@@ -130,66 +134,60 @@ async def patch_book(book_id: int, book_data: dict, db: AsyncSession):
     updates = {
         key: value
         for key, value in book_data.items()
-        if key != "author_ids"
-           and (value is not None or key == "description")
+        if value is not None or key == "description"
     }
 
+    if "isbn" in updates:
+        _check_duplicate_isbn(updates["isbn"], exclude_id=book_id)
+
     if "total_copies" in updates:
-        borrowed_copies = book.total_copies - book.available_copies
+        borrowed_copies = book["total_copies"] - book["available_copies"]
 
         if updates["total_copies"] < borrowed_copies:
-            raise ValueError("Total copies cannot be less than copies currently borrowed")
+            raise ValueError(
+                "Total copies cannot be less than copies currently borrowed"
+            )
 
-        book.available_copies = updates["total_copies"] - borrowed_copies
+        book["available_copies"] = (
+            updates["total_copies"] - borrowed_copies
+        )
 
-    for field, value in updates.items():
-        setattr(book, field, value)
-
-    await db.commit()
-    await db.refresh(book)
+    book.update(updates)
     return book
 
 
-async def delete_book(book_id: int, db: AsyncSession):
-    book = await db.get(Book, book_id)
+async def delete_book(book_id: int):
+    if book_id not in books:
+        return False
+
+    if any(loan["book_id"] == book_id for loan in loans.values()):
+        raise ValueError(
+            "Book is linked to existing library records"
+        )
+
+    del books[book_id]
+    return True
+
+
+async def decrease_available_copies(book_id: int, quantity: int):
+    book = books.get(book_id)
+
+    if book is None or book["available_copies"] < quantity:
+        return False
+
+    book["available_copies"] -= quantity
+    return True
+
+
+async def increase_available_copies(book_id: int, quantity: int):
+    book = books.get(book_id)
 
     if book is None:
         return False
 
-    await db.delete(book)
-    await db.commit()
-    return True
-
-
-async def decrease_available_copies(
-    book_id: int,
-    quantity: int,
-    db: AsyncSession
-):
-    book = await db.get(Book, book_id)
-
-    if book is None or book.available_copies < quantity:
-        return False
-
-    book.available_copies -= quantity
-    await db.commit()
-    return True
-
-
-async def increase_available_copies(
-    book_id: int,
-    quantity: int,
-    db: AsyncSession
-):
-    book = await db.get(Book, book_id)
-
-    if book is None:
-        return False
-
-    book.available_copies = min(
-        book.available_copies + quantity,
-        book.total_copies
+    book["available_copies"] = min(
+        book["available_copies"] + quantity,
+        book["total_copies"],
     )
 
-    await db.commit()
     return True
