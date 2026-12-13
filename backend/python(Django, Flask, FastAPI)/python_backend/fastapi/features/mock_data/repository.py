@@ -1,15 +1,18 @@
-
 # Temporary in-memory storage.
 # The database team will replace this with database-backed operations.
 
 books: dict[int, dict] = {}
 members: dict[int, dict] = {}
 loans: dict[int, dict] = {}
+fines: dict[int, dict] = {}
+reservations: dict[int, dict] = {}
 
 _next_ids = {
     "book": 1,
     "member": 1,
     "loan": 1,
+    "fine": 1,
+    "reservation": 1,
 }
 
 
@@ -28,7 +31,8 @@ def reset_repository() -> None:
     books.clear()
     members.clear()
     loans.clear()
+    fines.clear()
+    reservations.clear()
 
-    _next_ids["book"] = 1
-    _next_ids["member"] = 1
-    _next_ids["loan"] = 1
+    for record_type in _next_ids:
+        _next_ids[record_type] = 1

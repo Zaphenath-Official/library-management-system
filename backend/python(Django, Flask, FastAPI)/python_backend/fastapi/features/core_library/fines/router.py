@@ -1,12 +1,9 @@
+from fastapi import APIRouter, HTTPException, Query
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy.ext.asyncio import AsyncSession
+from features.core_library.loans import get_loan_by_id
 
-from features.database.connection import get_db
-from features.database.models import Loan
-
-from .models import FineStatus
 from .schemas import (
+    FineStatus,
     FineResponse,
     FineList,
     FinePaymentInput,
@@ -28,17 +25,16 @@ async def list_fines(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
     fine_status: FineStatus | None = Query(None, alias="status"),
-    member_id: int | None = Query(None, alias="memberId"),
-    db: AsyncSession = Depends(get_db)
+    member_id: int | None = Query(None, alias="memberId")
 ):
-    fines = await service.get_fines(
-        db, page, limit, fine_status, member_id
+    results = await service.get_fines(
+        page, limit, fine_status, member_id
     )
 
     total = service.count_fines(fine_status, member_id)
 
     return {
-        "data": fines,
+        "data": results,
         "meta": PageMeta(
             page=page,
             limit=limit,
@@ -48,11 +44,8 @@ async def list_fines(
 
 
 @router.get("/{fineId}", response_model=FineResponse)
-async def get_fine(
-    fineId: int,
-    db: AsyncSession = Depends(get_db)
-):
-    fine = await service.get_fine(db, fineId)
+async def get_fine(fineId: int):
+    fine = await service.get_fine(fineId)
 
     if fine is None:
         raise HTTPException(
@@ -68,12 +61,9 @@ async def get_fine(
     response_model=FineCalculationResponse
 )
 async def calculate_fine(
-    calculation_data: FineCalculationInput,
-    db: AsyncSession = Depends(get_db)
+    calculation_data: FineCalculationInput
 ):
-    # Loan lookup remains database-backed until the
-    # Loans mock-data interface is agreed upon.
-    loan = await db.get(Loan, calculation_data.loanId)
+    loan = await get_loan_by_id(calculation_data.loanId)
 
     if loan is None:
         raise HTTPException(
@@ -82,11 +72,11 @@ async def calculate_fine(
         )
 
     calculation = service.calculate_overdue_fine(
-        loan.due_date
+        loan["due_date"]
     )
 
     return {
-        "loanId": loan.id,
+        "loanId": loan["id"],
         "daysOverdue": calculation["daysOverdue"],
         "amount": calculation["amount"]
     }
@@ -95,14 +85,11 @@ async def calculate_fine(
 @router.post("/{fineId}/pay", response_model=FineResponse)
 async def pay_fine(
     fineId: int,
-    payment_data: FinePaymentInput | None = None,
-    db: AsyncSession = Depends(get_db)
+    payment_data: FinePaymentInput | None = None
 ):
     receipt = payment_data.mpesaReceipt if payment_data else None
 
-    result = await service.pay_fine(
-        db, fineId, receipt
-    )
+    result = await service.pay_fine(fineId, receipt)
 
     if result is None:
         raise HTTPException(
