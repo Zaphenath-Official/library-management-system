@@ -1,9 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..database.connection import get_db
-from ..core_library import (
+from fastapi import APIRouter, HTTPException, Query, Response, status
+
+from features.core_library import (
     get_books,
     create_book,
     get_book,
@@ -11,14 +9,21 @@ from ..core_library import (
     patch_book,
     delete_book,
 )
-from .schemas.books import (
+
+from features.api_gateway.schemas.books import (
     BookInput,
     BookPatch,
     BookResponse,
     BookList,
 )
+from fastapi import Depends
+from features.api_gateway.dependencies import get_current_user
 
-router = APIRouter(prefix="/books", tags=["Books"])
+router = APIRouter(
+    prefix="/books",
+    tags=["Books"],
+    dependencies=[Depends(get_current_user)],
+)
 
 
 @router.get("", response_model=BookList)
@@ -28,9 +33,8 @@ async def list_books(
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=100),
     sort: str = "title",
-    db: AsyncSession = Depends(get_db),
 ):
-    return await get_books(q, category_id, page, limit, sort, db)
+    return await get_books(q, category_id, page, limit, sort)
 
 
 @router.post(
@@ -38,29 +42,21 @@ async def list_books(
     response_model=BookResponse,
     status_code=status.HTTP_201_CREATED,
 )
-async def add_book(
-    book_data: BookInput,
-    db: AsyncSession = Depends(get_db),
-):
+async def add_book(book_data: BookInput):
     try:
         return await create_book(
             book_data.model_dump(
                 by_alias=False,
                 exclude={"author_ids"},
-            ),
-            db,
+            )
         )
-    except IntegrityError:
-        await db.rollback()
-        raise HTTPException(status_code=409, detail="ISBN already exists")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @router.get("/{bookId}", response_model=BookResponse)
-async def read_book(
-    bookId: int,
-    db: AsyncSession = Depends(get_db),
-):
-    book = await get_book(bookId, db)
+async def read_book(bookId: int):
+    book = await get_book(bookId)
 
     if book is None:
         raise HTTPException(status_code=404, detail="Book not found")
@@ -69,11 +65,7 @@ async def read_book(
 
 
 @router.put("/{bookId}", response_model=BookResponse)
-async def replace_book(
-    bookId: int,
-    book_data: BookInput,
-    db: AsyncSession = Depends(get_db),
-):
+async def replace_book(bookId: int, book_data: BookInput):
     try:
         book = await update_book(
             bookId,
@@ -81,13 +73,9 @@ async def replace_book(
                 by_alias=False,
                 exclude={"author_ids"},
             ),
-            db,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    except IntegrityError:
-        await db.rollback()
-        raise HTTPException(status_code=409, detail="ISBN already exists")
 
     if book is None:
         raise HTTPException(status_code=404, detail="Book not found")
@@ -96,11 +84,7 @@ async def replace_book(
 
 
 @router.patch("/{bookId}", response_model=BookResponse)
-async def update_book_details(
-    bookId: int,
-    book_data: BookPatch,
-    db: AsyncSession = Depends(get_db),
-):
+async def update_book_details(bookId: int, book_data: BookPatch):
     try:
         book = await patch_book(
             bookId,
@@ -108,13 +92,9 @@ async def update_book_details(
                 by_alias=False,
                 exclude_unset=True,
             ),
-            db,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    except IntegrityError:
-        await db.rollback()
-        raise HTTPException(status_code=409, detail="ISBN already exists")
 
     if book is None:
         raise HTTPException(status_code=404, detail="Book not found")
@@ -123,18 +103,11 @@ async def update_book_details(
 
 
 @router.delete("/{bookId}", status_code=status.HTTP_204_NO_CONTENT)
-async def remove_book(
-    bookId: int,
-    db: AsyncSession = Depends(get_db),
-):
+async def remove_book(bookId: int):
     try:
-        deleted = await delete_book(bookId, db)
-    except IntegrityError:
-        await db.rollback()
-        raise HTTPException(
-            status_code=409,
-            detail="Book is linked to existing library records",
-        )
+        deleted = await delete_book(bookId)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
     if not deleted:
         raise HTTPException(status_code=404, detail="Book not found")

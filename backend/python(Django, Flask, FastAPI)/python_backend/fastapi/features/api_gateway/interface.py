@@ -1,3 +1,4 @@
+
 """
 API GATEWAY FEATURE INTERFACE
 
@@ -5,7 +6,9 @@ EXPOSES:
 HTTP operations defined in the canonical OpenAPI specification.
 
 REQUIRES:
-Core Library, Database and other feature services.
+Core Library and other feature services.
+
+Books, Members and Loans currently use temporary mock storage.
 """
 
 API_GATEWAY_EXPOSES = {
@@ -108,5 +111,8 @@ API_GATEWAY_REQUIRES = {
         "get_db",
         "check_database_connection",
         "create_tables",
+    ],
+    "Storage": [
+        "temporary in-memory mock storage",
     ],
 }
