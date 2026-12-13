@@ -1,10 +1,8 @@
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from features.database.connection import get_db
-from .models import Reservation
 from .schemas import (
     ReservationInput,
     ReservationResponse,
@@ -23,17 +21,14 @@ router = APIRouter(
 @router.get("/", response_model=ReservationList)
 async def list_reservations(
     page: int = Query(1, ge=1),
-   limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(20, ge=1, le=100),
     db: AsyncSession = Depends(get_db)
 ):
     reservations = await service.get_reservations(
         db, page, limit
     )
 
-    total_result = await db.execute(
-        select(func.count()).select_from(Reservation)
-    )
-    total = total_result.scalar_one()
+    total = service.count_reservations()
 
     return {
         "data": reservations,
@@ -43,7 +38,6 @@ async def list_reservations(
             total=total
         )
     }
-
 
 
 @router.post(
@@ -75,8 +69,10 @@ async def create_reservation(
     return result
 
 
-
-@router.get("/{reservationId}", response_model=ReservationResponse)
+@router.get(
+    "/{reservationId}",
+    response_model=ReservationResponse
+)
 async def get_reservation(
     reservationId: int,
     db: AsyncSession = Depends(get_db)
@@ -94,7 +90,10 @@ async def get_reservation(
     return reservation
 
 
-@router.delete("/{reservationId}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{reservationId}",
+    status_code=status.HTTP_204_NO_CONTENT
+)
 async def delete_reservation(
     reservationId: int,
     db: AsyncSession = Depends(get_db)
@@ -109,5 +108,10 @@ async def delete_reservation(
             detail="Reservation not found"
         )
 
-    return None
+    if isinstance(reservation, dict) and "error" in reservation:
+        raise HTTPException(
+            status_code=409,
+            detail=reservation["error"]
+        )
 
+    return None

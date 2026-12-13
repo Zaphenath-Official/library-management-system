@@ -2,77 +2,104 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from .models import Fine, FineStatus, FineReason
+from .models import FineStatus, FineReason
 from config import OVERDUE_FINE_RATE, OVERDUE_FINE_GRACE_DAYS
 
 
+# Temporary in-memory mock storage
+MOCK_FINES = []
+NEXT_FINE_ID = 1
+
+
 async def create_fine(
-    db: AsyncSession,
+    db,
     loan_id: int,
     member_id: int,
     amount: Decimal,
     reason: FineReason
 ):
-    # Prevent duplicate fines of the same reason for one loan
-    result = await db.execute(
-        select(Fine).where(
-            Fine.loan_id == loan_id,
-            Fine.reason == reason
-        )
-    )
-    existing_fine = result.scalar_one_or_none()
+    global NEXT_FINE_ID
 
-    if existing_fine is not None:
-        return existing_fine
+    # Prevent duplicate fines for the same loan and reason
+    for fine in MOCK_FINES:
+        if fine["loan_id"] == loan_id and fine["reason"] == reason:
+            return fine
 
-    fine = Fine(
-        loan_id=loan_id,
-        member_id=member_id,
-        amount=amount,
-        reason=reason,
-        status=FineStatus.UNPAID
-    )
+    fine = {
+        "id": NEXT_FINE_ID,
+        "loan_id": loan_id,
+        "member_id": member_id,
+        "amount": Decimal(str(amount)),
+        "reason": reason,
+        "status": FineStatus.UNPAID,
+        "issued_at": datetime.now(timezone.utc),
+        "paid_at": None,
+        "mpesa_receipt": None
+    }
 
-    db.add(fine)
-    await db.flush()
+    MOCK_FINES.append(fine)
+    NEXT_FINE_ID += 1
 
     return fine
 
 
-async def get_fine(db: AsyncSession, fine_id: int):
-    result = await db.execute(
-        select(Fine).where(Fine.id == fine_id)
-    )
-    return result.scalar_one_or_none()
+async def get_fine(db, fine_id: int):
+    for fine in MOCK_FINES:
+        if fine["id"] == fine_id:
+            return fine
+
+    return None
 
 
 async def get_fines(
-    db: AsyncSession,
+    db,
     page: int = 1,
     limit: int = 20,
     fine_status: FineStatus | None = None,
     member_id: int | None = None
 ):
-    statement = select(Fine)
+    fines = MOCK_FINES.copy()
 
     if fine_status is not None:
-        statement = statement.where(Fine.status == fine_status)
+        fines = [
+            fine for fine in fines
+            if fine["status"] == fine_status
+        ]
 
     if member_id is not None:
-        statement = statement.where(Fine.member_id == member_id)
+        fines = [
+            fine for fine in fines
+            if fine["member_id"] == member_id
+        ]
 
-    statement = (
-        statement
-        .order_by(Fine.issued_at.desc())
-        .offset((page - 1) * limit)
-        .limit(limit)
+    fines.sort(
+        key=lambda fine: fine["issued_at"],
+        reverse=True
     )
 
-    result = await db.execute(statement)
-    return result.scalars().all()
+    start = (page - 1) * limit
+    return fines[start:start + limit]
+
+
+def count_fines(
+    fine_status: FineStatus | None = None,
+    member_id: int | None = None
+):
+    fines = MOCK_FINES
+
+    if fine_status is not None:
+        fines = [
+            fine for fine in fines
+            if fine["status"] == fine_status
+        ]
+
+    if member_id is not None:
+        fines = [
+            fine for fine in fines
+            if fine["member_id"] == member_id
+        ]
+
+    return len(fines)
 
 
 def calculate_overdue_fine(
@@ -104,7 +131,7 @@ def calculate_overdue_fine(
 
 
 async def pay_fine(
-    db: AsyncSession,
+    db,
     fine_id: int,
     mpesa_receipt: str | None = None
 ):
@@ -113,30 +140,22 @@ async def pay_fine(
     if fine is None:
         return None
 
-    if fine.status == FineStatus.PAID:
+    if fine["status"] == FineStatus.PAID:
         return False
 
-    fine.status = FineStatus.PAID
-    fine.paid_at = datetime.now(timezone.utc)
-    fine.mpesa_receipt = mpesa_receipt
-
-    await db.commit()
-    await db.refresh(fine)
+    fine["status"] = FineStatus.PAID
+    fine["paid_at"] = datetime.now(timezone.utc)
+    fine["mpesa_receipt"] = mpesa_receipt
 
     return fine
 
 
 async def has_unpaid_fines(
-    db: AsyncSession,
+    db,
     member_id: int
 ) -> bool:
-    result = await db.execute(
-        select(Fine.id)
-        .where(
-            Fine.member_id == member_id,
-            Fine.status == FineStatus.UNPAID
-        )
-        .limit(1)
+    return any(
+        fine["member_id"] == member_id
+        and fine["status"] == FineStatus.UNPAID
+        for fine in MOCK_FINES
     )
-
-    return result.scalar_one_or_none() is not None

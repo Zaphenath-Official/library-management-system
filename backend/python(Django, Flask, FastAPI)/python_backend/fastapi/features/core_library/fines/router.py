@@ -1,11 +1,11 @@
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from features.database.connection import get_db
 from features.database.models import Loan
-from .models import Fine, FineStatus
+
+from .models import FineStatus
 from .schemas import (
     FineResponse,
     FineList,
@@ -15,6 +15,8 @@ from .schemas import (
     PageMeta
 )
 from . import service
+
+
 router = APIRouter(
     prefix="/fines",
     tags=["Fines"]
@@ -33,16 +35,7 @@ async def list_fines(
         db, page, limit, fine_status, member_id
     )
 
-    count_query = select(func.count()).select_from(Fine)
-
-    if fine_status is not None:
-        count_query = count_query.where(Fine.status == fine_status)
-
-    if member_id is not None:
-        count_query = count_query.where(Fine.member_id == member_id)
-
-    total_result = await db.execute(count_query)
-    total = total_result.scalar_one()
+    total = service.count_fines(fine_status, member_id)
 
     return {
         "data": fines,
@@ -78,6 +71,8 @@ async def calculate_fine(
     calculation_data: FineCalculationInput,
     db: AsyncSession = Depends(get_db)
 ):
+    # Loan lookup remains database-backed until the
+    # Loans mock-data interface is agreed upon.
     loan = await db.get(Loan, calculation_data.loanId)
 
     if loan is None:
@@ -95,6 +90,7 @@ async def calculate_fine(
         "daysOverdue": calculation["daysOverdue"],
         "amount": calculation["amount"]
     }
+
 
 @router.post("/{fineId}/pay", response_model=FineResponse)
 async def pay_fine(

@@ -1,23 +1,27 @@
 
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from .models import Reservation, ReservationStatus
+from .models import ReservationStatus
 from ..books import get_book_by_id
 from ..members import get_member_by_id, check_member_active
 
 
 RESERVATION_HOLD_HOURS = 48
 
+# Temporary in-memory reservation storage
+MOCK_RESERVATIONS = []
+NEXT_RESERVATION_ID = 1
+
 
 async def create_reservation(
-    db: AsyncSession,
+    db,
     book_id: int,
     member_id: int
 ):
+    global NEXT_RESERVATION_ID
+
     await expire_ready_reservations(db, book_id)
+
     book = await get_book_by_id(book_id, db)
 
     if book is None:
@@ -34,146 +38,130 @@ async def create_reservation(
     if book.available_copies > 0:
         return {"error": "Book is available; borrow it instead"}
 
-    existing = await db.execute(
-        select(Reservation).where(
-            Reservation.book_id == book_id,
-            Reservation.member_id == member_id,
-            Reservation.status.in_([
+    for reservation in MOCK_RESERVATIONS:
+        if (
+            reservation["book_id"] == book_id
+            and reservation["member_id"] == member_id
+            and reservation["status"] in (
                 ReservationStatus.WAITING,
                 ReservationStatus.READY
-            ])
-        )
-    )
+            )
+        ):
+            return {
+                "error": "You already have an active reservation for this book"
+            }
 
-    if existing.scalar_one_or_none() is not None:
-        return {"error": "You already have an active reservation for this book"}
+    reservation = {
+        "id": NEXT_RESERVATION_ID,
+        "book_id": book_id,
+        "member_id": member_id,
+        "reserved_at": datetime.now(timezone.utc),
+        "expires_at": None,
+        "status": ReservationStatus.WAITING
+    }
 
-    reservation = Reservation(
-        book_id=book_id,
-        member_id=member_id,
-        status=ReservationStatus.WAITING
-    )
+    MOCK_RESERVATIONS.append(reservation)
+    NEXT_RESERVATION_ID += 1
 
-    try:
-        db.add(reservation)
-        await db.commit()
-        await db.refresh(reservation)
-        return reservation
-    except Exception:
-        await db.rollback()
-        raise
+    return reservation
 
 
-async def get_reservation(
-    db: AsyncSession,
-    reservation_id: int
-):
-    result = await db.execute(
-        select(Reservation).where(
-            Reservation.id == reservation_id
-        )
-    )
+async def get_reservation(db, reservation_id: int):
+    for reservation in MOCK_RESERVATIONS:
+        if reservation["id"] == reservation_id:
+            return reservation
 
-    return result.scalar_one_or_none()
+    return None
 
 
 async def get_reservations(
-    db: AsyncSession,
+    db,
     page: int = 1,
     limit: int = 20
 ):
-    statement = (
-        select(Reservation)
-        .order_by(Reservation.reserved_at.desc())
-        .offset((page - 1) * limit)
-        .limit(limit)
+    reservations = sorted(
+        MOCK_RESERVATIONS,
+        key=lambda item: item["reserved_at"],
+        reverse=True
     )
 
-    result = await db.execute(statement)
+    start = (page - 1) * limit
 
-    return result.scalars().all()
+    return reservations[start:start + limit]
 
 
+def count_reservations():
+    return len(MOCK_RESERVATIONS)
 
-async def cancel_reservation(
-    db: AsyncSession,
-    reservation_id: int
-):
+
+async def cancel_reservation(db, reservation_id: int):
     reservation = await get_reservation(db, reservation_id)
-    book = None
 
     if reservation is None:
         return None
 
-    if reservation.status in (
+    if reservation["status"] in (
         ReservationStatus.CANCELLED,
         ReservationStatus.FULFILLED
     ):
         return {"error": "Reservation cannot be cancelled"}
 
-    try:
-        # Release the held copy if this reservation was READY
-        if reservation.status == ReservationStatus.READY:
-            book = await get_book_by_id(reservation.book_id, db)
+    book = None
 
-            if book is not None:
-                book.available_copies = min(
-                    book.available_copies + 1,
-                    book.total_copies
-                )
-
-        reservation.status = ReservationStatus.CANCELLED
-        reservation.expires_at = None
-
-        # Give the released copy to the next waiting member
-        if reservation.status == ReservationStatus.CANCELLED and book is not None:
-            await allocate_next_reservation(db, reservation.book_id)
-
-        await db.commit()
-        await db.refresh(reservation)
-
-        return reservation
-
-    except Exception:
-        await db.rollback()
-        raise
-
-
-
-async def allocate_next_reservation(
-    db: AsyncSession,
-    book_id: int
-):
-    """
-    Allocate an available book to the earliest waiting reservation.
-    """
-
-    # Find the earliest waiting reservation
-    result = await db.execute(
-        select(Reservation)
-        .where(
-            Reservation.book_id == book_id,
-            Reservation.status == ReservationStatus.WAITING
+    if reservation["status"] == ReservationStatus.READY:
+        book = await get_book_by_id(
+            reservation["book_id"], db
         )
-        .order_by(Reservation.reserved_at.asc(), Reservation.id.asc())
-        .limit(1)
-    )
 
-    reservation = result.scalar_one_or_none()
+        if book is not None:
+            book.available_copies = min(
+                book.available_copies + 1,
+                book.total_copies
+            )
 
-    if reservation is None:
+    reservation["status"] = ReservationStatus.CANCELLED
+    reservation["expires_at"] = None
+
+    if book is not None:
+        await allocate_next_reservation(
+            db, reservation["book_id"]
+        )
+
+    await db.commit()
+
+    return reservation
+
+
+async def allocate_next_reservation(db, book_id: int):
+    waiting = [
+        reservation
+        for reservation in MOCK_RESERVATIONS
+        if (
+            reservation["book_id"] == book_id
+            and reservation["status"] == ReservationStatus.WAITING
+        )
+    ]
+
+    if not waiting:
         return None
+
+    reservation = min(
+        waiting,
+        key=lambda item: (
+            item["reserved_at"],
+            item["id"]
+        )
+    )
 
     book = await get_book_by_id(book_id, db)
 
     if book is None or book.available_copies < 1:
         return None
 
-    # Hold one available copy for this member
     book.available_copies -= 1
 
-    reservation.status = ReservationStatus.READY
-    reservation.expires_at = (
+    reservation["status"] = ReservationStatus.READY
+    reservation["expires_at"] = (
         datetime.now(timezone.utc)
         + timedelta(hours=RESERVATION_HOLD_HOURS)
     )
@@ -184,37 +172,36 @@ async def allocate_next_reservation(
 
 
 async def expire_ready_reservations(
-    db: AsyncSession,
+    db,
     book_id: int | None = None
 ):
-    """
-    Cancel expired READY reservations and release their held copies.
-    Then allocate released copies to the next waiting members.
-    """
-
     now = datetime.now(timezone.utc)
+    affected_book_ids = set()
+    expired_count = 0
 
-    statement = select(Reservation).where(
-        Reservation.status == ReservationStatus.READY,
-        Reservation.expires_at.is_not(None),
-        Reservation.expires_at <= now
-    )
+    for reservation in MOCK_RESERVATIONS:
+        if reservation["status"] != ReservationStatus.READY:
+            continue
 
-    if book_id is not None:
-        statement = statement.where(
-            Reservation.book_id == book_id
+        if reservation["expires_at"] is None:
+            continue
+
+        if reservation["expires_at"] > now:
+            continue
+
+        if (
+            book_id is not None
+            and reservation["book_id"] != book_id
+        ):
+            continue
+
+        book = await get_book_by_id(
+            reservation["book_id"], db
         )
 
-    result = await db.execute(statement)
-    expired_reservations = result.scalars().all()
-
-    affected_book_ids = set()
-
-    for reservation in expired_reservations:
-        book = await get_book_by_id(reservation.book_id, db)
-
-        reservation.status = ReservationStatus.CANCELLED
-        reservation.expires_at = None
+        reservation["status"] = ReservationStatus.CANCELLED
+        reservation["expires_at"] = None
+        expired_count += 1
 
         if book is not None:
             book.available_copies = min(
@@ -224,8 +211,10 @@ async def expire_ready_reservations(
             affected_book_ids.add(book.id)
 
     for affected_book_id in affected_book_ids:
-        await allocate_next_reservation(db, affected_book_id)
+        await allocate_next_reservation(
+            db, affected_book_id
+        )
 
     await db.flush()
 
-    return len(expired_reservations)
+    return expired_count
